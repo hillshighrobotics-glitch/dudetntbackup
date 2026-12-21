@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparky Render patcher</title>
+<style>
+  :root { --bg:#2b1e18; --cream:#fff1e6; --peach:#ffcba4; --apricot:#ff9f6b; --cocoa:#5a3a2a; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--cream); display:grid; place-items:start center;
+    font-family:"Nunito","Segoe UI",system-ui,sans-serif; padding:16px; }
+  .card { background:var(--cream); color:var(--cocoa); width:min(100%,580px); border-radius:22px; padding:22px; }
+  h1 { margin:0 0 4px; font-size:22px; } h2 { margin:18px 0 6px; font-size:15px; }
+  p, li { font-size:13.5px; line-height:1.45; } p { margin:6px 0; } ol { margin:6px 0; padding-left:20px; }
+  .row { display:flex; gap:8px; margin:6px 0; align-items:center; }
+  .row label { flex:0 0 130px; font-size:13px; }
+  input[type=text], input[type=password] { flex:1; min-width:0; padding:9px 12px; border-radius:12px; border:2px solid var(--peach);
+    font-size:14px; font-family:inherit; background:#fff; color:var(--cocoa); }
+  input:focus { outline:none; border-color:var(--apricot); }
+  button { border:none; background:var(--apricot); color:#fff; font-weight:800; padding:10px 16px; border-radius:14px; font-size:14px; cursor:pointer; }
+  button.soft { background:var(--peach); color:var(--cocoa); }
+  button:disabled { opacity:.5; cursor:default; }
+  .drop { border:2px dashed var(--apricot); border-radius:14px; padding:14px; text-align:center; margin:8px 0; cursor:pointer; background:#fff8f2; font-size:13.5px; }
+  #log div { padding:6px 10px; border-radius:10px; margin:4px 0; background:#ffeee2; font-size:13px; }
+  #log .ok { background:#e6f6e3; } #log .bad { background:#ffe0dc; }
+  .note { background:#fff3c4; color:#6b4e00; border-radius:12px; padding:10px 12px; font-size:13px; margin:10px 0; }
+  .env { background:#fff; border:2px solid var(--peach); border-radius:12px; padding:8px 12px; font-family:ui-monospace,Menlo,Consolas,monospace;
+    font-size:12.5px; word-break:break-all; user-select:text; }
+  code { background:rgba(0,0,0,.06); padding:1px 5px; border-radius:5px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Sparky Render patcher</h1>
+  <p>Adds control over the internet to your ESP32 sketch and your robot page, through the relay server from <b>sparky-relay-render.zip</b>. USB and Bluetooth keep working. Nothing is uploaded anywhere.</p>
+
+  <h2>1. Deploy the relay on Render first</h2>
+  <p>Follow the README inside the zip. When Render asks for environment variables, use the two values shown in step 2 below.</p>
+
+  <h2>2. Fill in</h2>
+  <p style="font-size:12.5px">For the sketch, only the room is required. Wi-Fi, host and key can be set later in the Serial Monitor. The page needs the host.</p>
+  <div class="row"><label>Wi-Fi name</label><input type="text" id="ssid" autocomplete="off"></div>
+  <div class="row"><label>Wi-Fi password</label><input type="password" id="wpass" autocomplete="off"></div>
+  <div class="row"><label>Render host</label><input type="text" id="host" placeholder="sparky-relay.onrender.com" autocomplete="off"></div>
+  <div class="row"><label>Robot key</label><input type="text" id="rkey"><button class="soft" id="g1" type="button">New</button></div>
+  <div class="row"><label>Page key</label><input type="text" id="pkey"><button class="soft" id="g2" type="button">New</button></div>
+  <div class="row"><label>Secret room</label><input type="text" id="room"><button class="soft" id="g3" type="button">New</button></div>
+  <p style="font-size:12.5px">Put these two in Render, under Environment:</p>
+  <div class="env" id="env"></div>
+
+  <h2>3. Pick your files (either or both)</h2>
+  <div class="drop" id="dropI">ESP32 sketch (.ino): tap to choose</div>
+  <input type="file" id="fileI" accept=".ino,.cpp,.txt" style="display:none">
+  <div class="drop" id="dropH">Robot page (.html): tap to choose</div>
+  <input type="file" id="fileH" accept=".html" style="display:none">
+  <button id="go" disabled>Patch and download</button>
+  <div id="log"></div>
+
+  <div class="note">
+    In the Arduino IDE, install the library <b>WebSockets</b> by Markus Sattler (version 2.4 or newer) first. Patch from your <b>original</b> sketch, not one already patched for MQTT. For the page, start from your original page or the one with the wheel fix. Rename the downloaded sketch back to match its folder.<br><br>
+    The patched files contain your passwords and keys, so don't share them. The robot stops by itself if Wi-Fi or the relay drops, or if the page stops sending its keep-alive for 1.5 seconds. The free Render plan sleeps when idle, so the first connection can take up to a minute.<br><br>
+    <b>Change values from the Serial Monitor</b> (115200 baud, line ending = Newline): <code>SET:SSID:name</code>, <code>SET:WPASS:password</code>, <code>SET:HOST:your-app.onrender.com</code>, <code>SET:PORT:443</code>, <code>SET:KEY:robotkey</code>, <code>SET:ROOM:secret</code>. Then send <code>NET:APPLY</code>. <code>NET:SHOW</code> lists them (secrets hidden) and <code>NET:RESET</code> restores the built-in values. These commands work over USB only.
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let ino = "", inoName = "sparky.ino", html = "", htmlName = "robot-face.html";
+
+const cs = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+const count = (h, n) => h.split(n).length - 1;
+function log(t, k) { const d = document.createElement("div"); if (k) d.className = k; d.textContent = t; $("log").appendChild(d); }
+function dl(text, name, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: type || "text/plain" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+function fill(tpl, map) { return tpl.replace(/@@(\w+)@@/g, (_, k) => map[k]); }
+function rnd(n) {
+  const c = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", a = new Uint32Array(n); crypto.getRandomValues(a);
+  return Array.from(a, (x) => c[x % c.length]).join("");
+}
+function showEnv() { $("env").textContent = "ROBOT_KEY = " + $("rkey").value + "   |   PAGE_KEY = " + $("pkey").value; }
+$("rkey").value = rnd(28); $("pkey").value = rnd(28); $("room").value = rnd(16); showEnv();
+$("g1").addEventListener("click", () => { $("rkey").value = rnd(28); showEnv(); });
+$("g2").addEventListener("click", () => { $("pkey").value = rnd(28); showEnv(); });
+$("g3").addEventListener("click", () => { $("room").value = rnd(16); });
+$("rkey").addEventListener("input", showEnv); $("pkey").addEventListener("input", showEnv);
+
+function pick(drop, input, onText) {
+  drop.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    const f = input.files[0]; if (!f) return;
+    f.text().then((t) => { onText(f.name, t); drop.textContent = "Loaded: " + f.name; $("go").disabled = false; });
+  });
+}
+pick($("dropI"), $("fileI"), (n, t) => { inoName = n; ino = t; });
+pick($("dropH"), $("fileH"), (n, t) => { htmlName = n; html = t; });
+
+// ---------------- ESP32 ----------------
+const INO_TOP = String.raw`#include <Preferences.h>
+#include <WiFi.h>
+#include <WebSocketsClient.h>
+
+// ---- internet control through the Render relay (added by patcher) ----
+#define WIFI_SSID   "@@SSID@@"
+#define WIFI_PASS   "@@WPASS@@"
+#define RELAY_HOST  "@@HOST@@"
+#define RELAY_PORT  443
+#define RELAY_PATH  "/ws"
+#define RELAY_KEY   "@@KEY@@"
+#define NET_ROOM    "@@ROOM@@"
+#define NET_TIMEOUT_MS 1500
+void netPublishEvt(const char* message);
+bool cmdFromNet = false;
+bool netCommand(const String& cmd);`;
+
+const INO_NET = String.raw`// ============================================================
+// INTERNET CONTROL (Wi-Fi + Render relay), added by patcher
+// Settings are saved on the ESP32. Change them in the Serial Monitor
+// (115200 baud, line ending = Newline):
+//   SET:SSID:<wifi name>      SET:WPASS:<wifi password>
+//   SET:HOST:<app.onrender.com>   SET:PORT:443
+//   SET:KEY:<robot key>       SET:ROOM:<secret room> (8+ letters or numbers)
+//   NET:SHOW   NET:APPLY (use the new values)   NET:RESET (back to the built-in ones)
+// These commands only work over USB, never over the internet.
+// ============================================================
+WebSocketsClient webSocket;
+String netSsid, netWpass, netHost, netKey, netRoom;
+int netPort = 443;
+unsigned long netLastCmd = 0, netNextWifi = 0;
+bool netDrive = false, netWifiWas = false, wsStarted = false, wsAuthed = false;
+
+bool netRoomOk(const String& r) {
+  if (r.length() < 8) return false;
+  for (unsigned int i = 0; i < r.length(); i++) if (!isalnum((unsigned char)r[i])) return false;
+  return true;
+}
+
+void netLoadSaved() {
+  netSsid  = prefs.getString("ssid",  WIFI_SSID);
+  netWpass = prefs.getString("wpass", WIFI_PASS);
+  netHost  = prefs.getString("host",  RELAY_HOST);
+  netPort  = prefs.getInt("port", RELAY_PORT);
+  netKey   = prefs.getString("key",   RELAY_KEY);
+  netRoom  = prefs.getString("room",  NET_ROOM);
+}
+
+void netPublishEvt(const char* message) {
+  if (wsAuthed) { String s(message); webSocket.sendTXT(s); }
+}
+
+void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
+  if (type == WStype_CONNECTED) {
+    wsAuthed = false;
+    String a = String("AUTH:robot:") + netRoom + ":" + netKey;
+    webSocket.sendTXT(a);
+    Serial.println("RELAY CONNECTED, signing in");
+  } else if (type == WStype_DISCONNECTED) {
+    if (wsAuthed) Serial.println("RELAY DISCONNECTED");
+    wsAuthed = false;
+    if (netDrive) { stopRobot(); netDrive = false; }
+  } else if (type == WStype_TEXT) {
+    String msg;
+    for (size_t i = 0; i < length && i < 80; i++) msg += (char)payload[i];
+    msg.trim();
+    if (!wsAuthed) {
+      if (msg == "OK") { wsAuthed = true; Serial.println("RELAY READY"); }
+      else if (msg == "AUTH-FAIL") Serial.println("RELAY REFUSED THE KEY OR ROOM. Check SET:KEY and SET:ROOM");
+      return;
+    }
+    if (msg.startsWith("STATUS:")) return;
+    cmdFromNet = true;
+    processCommand(msg);
+    cmdFromNet = false;
+    netLastCmd = millis();
+    netDrive = !stopArmed;   // a drive with no time limit must be kept alive by the page
+  }
+}
+
+// (re)start Wi-Fi and the relay connection with the current values
+void netApply() {
+  if (netDrive) { stopRobot(); netDrive = false; }
+  if (wsStarted) webSocket.disconnect();
+  wsStarted = false; wsAuthed = false;
+  WiFi.disconnect();
+  if (netSsid.length()) WiFi.begin(netSsid.c_str(), netWpass.c_str());
+  WiFi.setAutoReconnect(true);
+  netWifiWas = false;
+  netNextWifi = millis() + 15000;
+}
+
+void netShow() {
+  Serial.println("---- internet settings ----");
+  Serial.printf("SSID  : %s\n", netSsid.c_str());
+  Serial.printf("WPASS : %s\n", netWpass.length() ? "****" : "(empty)");
+  Serial.printf("HOST  : %s\n", netHost.c_str());
+  Serial.printf("PORT  : %d\n", netPort);
+  Serial.printf("KEY   : %s\n", netKey.length() ? "****" : "(empty)");
+  Serial.printf("ROOM  : %s\n", netRoom.c_str());
+  Serial.printf("WIFI  : %s   RELAY: %s\n", WiFi.status() == WL_CONNECTED ? "connected" : "not connected", wsAuthed ? "ready" : "not ready");
+  Serial.println("---------------------------");
+}
+
+// SET:<KEY>:<value> and NET:<SHOW|APPLY|RESET>. Returns true if the line was one of these.
+bool netCommand(const String& cmd) {
+  String head = cmd.substring(0, 4);
+  head.toUpperCase();
+  if (head == "SET:") {
+    if (cmdFromNet) return true;                 // never from the internet
+    int i = cmd.indexOf(':', 4);
+    if (i < 0) { Serial.println("USE: SET:SSID|WPASS|HOST|PORT|KEY|ROOM:value"); return true; }
+    String key = cmd.substring(4, i);
+    key.toUpperCase();
+    String val = cmd.substring(i + 1);
+    if (key == "SSID")       { netSsid = val;  prefs.putString("ssid", val); }
+    else if (key == "WPASS") { netWpass = val; prefs.putString("wpass", val); }
+    else if (key == "HOST")  { netHost = val;  prefs.putString("host", val); }
+    else if (key == "PORT")  { netPort = val.toInt(); prefs.putInt("port", netPort); }
+    else if (key == "KEY")   { netKey = val;   prefs.putString("key", val); }
+    else if (key == "ROOM") {
+      if (!netRoomOk(val)) { Serial.println("ROOM must be 8+ letters or numbers, nothing else"); return true; }
+      netRoom = val; prefs.putString("room", val);
+    }
+    else { Serial.println("UNKNOWN KEY: " + key); return true; }
+    Serial.println("SAVED " + key + ". Send NET:APPLY when you are done changing things.");
+    return true;
+  }
+  if (head == "NET:") {
+    if (cmdFromNet) return true;
+    String a = cmd.substring(4);
+    a.toUpperCase();
+    if (a == "SHOW") netShow();
+    else if (a == "APPLY") { netApply(); Serial.println("APPLYING..."); }
+    else if (a == "RESET") {
+      const char* keys[] = {"ssid", "wpass", "host", "port", "key", "room"};
+      for (const char* k : keys) prefs.remove(k);
+      netLoadSaved();
+      Serial.println("BACK TO THE BUILT-IN VALUES. Send NET:APPLY to use them.");
+    }
+    else Serial.println("USE: NET:SHOW | NET:APPLY | NET:RESET");
+    return true;
+  }
+  return false;
+}
+
+void netSetup() {
+  netLoadSaved();
+  WiFi.mode(WIFI_STA);
+  webSocket.onEvent(wsEvent);
+  webSocket.setReconnectInterval(5000);
+  webSocket.enableHeartbeat(15000, 3000, 2);
+  netApply();
+  Serial.println(netSsid.length() ? "WIFI STARTING (NET:SHOW to see settings)" : "NO WIFI NAME SET. Use SET:SSID:<name> then NET:APPLY");
+}
+
+void netLoop() {
+  if (!netSsid.length()) return;
+  unsigned long now = millis();
+  if (WiFi.status() != WL_CONNECTED) {
+    if (netDrive) { stopRobot(); netDrive = false; }
+    if (wsStarted) { webSocket.disconnect(); wsStarted = false; wsAuthed = false; }
+    netWifiWas = false;
+    if ((long)(now - netNextWifi) >= 0) { netNextWifi = now + 15000; WiFi.reconnect(); }
+    return;
+  }
+  if (!netWifiWas) { netWifiWas = true; Serial.print("WIFI OK ip="); Serial.println(WiFi.localIP()); }
+  if (!netHost.length()) return;
+  if (!wsStarted) {
+    wsStarted = true;
+    if (netPort == 443) webSocket.beginSSL(netHost.c_str(), netPort, RELAY_PATH);
+    else webSocket.begin(netHost.c_str(), netPort, RELAY_PATH);
+    Serial.println("CONNECTING TO THE RELAY (up to a minute if it was asleep)");
+  }
+  webSocket.loop();
+  if (netDrive && (long)(now - netLastCmd) > NET_TIMEOUT_MS) { stopRobot(); netDrive = false; }
+}
+
+void setup() {`;
+
+function patchIno(src, v) {
+  const A = ["#include <Preferences.h>", "Serial.println(message);", "void setup() {", "updateAutoStop();",
+    'Serial.println("ROBOT READY");', "if (cmd.length() == 0) return;"];
+  if (/netSetup\(/.test(src)) throw new Error("This sketch is already patched for the internet. Start from your original sketch.");
+  for (const a of A) if (count(src, a) !== 1) throw new Error("Couldn't find this exactly once in the sketch: " + a);
+  const m = { SSID: cs(v.ssid), WPASS: cs(v.wpass), HOST: cs(v.host), KEY: cs(v.rkey), ROOM: cs(v.room) };
+  let o = src;
+  o = o.replace("#include <Preferences.h>", () => fill(INO_TOP, m));
+  o = o.replace("Serial.println(message);", () => "Serial.println(message);\n  netPublishEvt(message);");
+  o = o.replace("void setup() {", () => INO_NET);
+  o = o.replace("if (cmd.length() == 0) return;", () => "if (cmd.length() == 0) return;\n  if (netCommand(cmd)) return;");
+  o = o.replace("updateAutoStop();", () => "updateAutoStop();\n  netLoop();");
+  o = o.replace('Serial.println("ROBOT READY");', () => 'netSetup();\n  Serial.println("ROBOT READY");');
+  return o;
+}
+
+// ---------------- Page ----------------
+const HTML_MODULE = String.raw`// ---- internet control through the Render relay (added by patcher) ----
+const RL = { ws: null, ok: false, hb: null, sig: "", next: 0 };
+const rlSig = () => [S.relayUrl, S.relayKey, S.relayRoom].join("|");
+function rlConnect() {
+  const url = String(S.relayUrl || "").trim(), room = String(S.relayRoom || "").trim();
+  if (RL.ws || !url || !room || Date.now() < RL.next) return;
+  RL.sig = rlSig(); RL.next = Date.now() + 4000;
+  let ws;
+  try { ws = new WebSocket(url); } catch (e) { updateLink("Internet: the server URL looks wrong"); return; }
+  RL.ws = ws;
+  updateLink("Internet connecting… (can take a minute if the server was asleep)");
+  ws.onopen = () => ws.send("AUTH:page:" + room + ":" + String(S.relayKey || "").trim());
+  ws.onmessage = (e) => {
+    const s = String(e.data).trim();
+    if (s === "OK") { RL.ok = true; updateLink(); return; }
+    if (s === "AUTH-FAIL") { updateLink("Internet: wrong key or room"); return; }
+    if (s === "STATUS:online") { updateLink("Robot online (internet)"); return; }
+    if (s === "STATUS:offline") { updateLink("Robot offline"); return; }
+    s.split("\n").forEach((l) => { if (l.trim()) handleDeviceLine(l.trim()); });
+  };
+  ws.onclose = () => { if (RL.ws === ws) { RL.ws = null; RL.ok = false; clearInterval(RL.hb); RL.hb = null; if (S.conn === "relay") updateLink("Internet disconnected, retrying…"); } };
+  ws.onerror = () => {};
+}
+function rlDisconnect() {
+  clearInterval(RL.hb); RL.hb = null;
+  const w = RL.ws; RL.ws = null; RL.ok = false;
+  try { if (w) { if (w.readyState === 1) w.send("MOVE:S:0:0:0"); w.close(); } } catch (e) {}
+  updateLink();
+}
+function relaySend(cmd) {
+  if (!RL.ok || !RL.ws || RL.ws.readyState !== 1) { updateLink("Internet not connected"); return false; }
+  RL.ws.send(cmd);
+  const f = cmd.split(":");
+  const cont = Number(f[3]) === 0 && ((f[0] === "MOVE" && f[1] !== "S") || (f[0] === "DRV" && (Number(f[1]) || Number(f[2]))));
+  clearInterval(RL.hb); RL.hb = null;
+  if (cont) RL.hb = setInterval(() => { if (RL.ok && RL.ws && RL.ws.readyState === 1) RL.ws.send(cmd); }, 400);   // keep-alive: the robot stops if these stop
+  return true;
+}
+setInterval(() => {
+  if (S.conn === "relay") {
+    if (RL.ws && RL.sig !== rlSig()) { rlDisconnect(); RL.next = 0; }
+    else if (!RL.ws) rlConnect();
+  } else if (RL.ws) rlDisconnect();
+}, 1000);
+`;
+
+const HTML_FIELDS = String.raw`{ k: "ip", label: "ESP32 Wi-Fi address", help: "sends GET /cmd?c=MOVE:F:200:1500", type: "text", def: "192.168.4.1", mono: true },
+    { k: "relayUrl", label: "Internet server URL", help: "wss://your-app.onrender.com/ws. Pick Connection = Internet (Render) to use it.", type: "text", def: @@URL@@, mono: true },
+    { k: "relayKey", label: "Internet page key", type: "keys", def: @@KEY@@ },
+    { k: "relayRoom", label: "Internet room (secret)", help: "must match the ESP32", type: "text", def: @@ROOM@@, mono: true },`;
+
+function patchHtml(src, v) {
+  const A = [
+    '["wifi", "Wi-Fi"]] },',
+    '{ k: "ip", label: "ESP32 Wi-Fi address", help: "sends GET /cmd?c=MOVE:F:200:1500", type: "text", def: "192.168.4.1", mono: true },',
+    '} else { dot.classList.add("ok"); $("linkText").textContent = text || "Wi-Fi " + S.ip; }',
+    "async function sendCommand(cmd) {",
+    'console.log("[demo]", cmd);'
+  ];
+  if (/function (relaySend|mqttSend)\(/.test(src)) throw new Error("This page already has an internet patch. Start from your original page.");
+  for (const a of A) if (count(src, a) !== 1) throw new Error("Couldn't find this exactly once in the page: " + a);
+  const m = { URL: JSON.stringify("wss://" + v.host + "/ws"), KEY: JSON.stringify(v.pkey), ROOM: JSON.stringify(v.room) };
+  let o = src;
+  o = o.replace(A[0], () => '["wifi", "Wi-Fi"], ["relay", "Internet (Render)"]] },');
+  o = o.replace(A[1], () => fill(HTML_FIELDS, m));
+  o = o.replace(A[2], () => '} else if (S.conn === "relay") { dot.classList.add(RL.ok ? "ok" : "warn"); $("linkText").textContent = text || (RL.ok ? "Internet connected" : "Internet connecting…"); } else { dot.classList.add("ok"); $("linkText").textContent = text || "Wi-Fi " + S.ip; }');
+  o = o.replace(A[3], () => HTML_MODULE + A[3]);
+  o = o.replace(A[4], () => 'if (S.conn === "relay") return relaySend(cmd);\n    ' + A[4]);
+  return o;
+}
+
+// ---------------- go ----------------
+$("go").addEventListener("click", () => {
+  $("log").innerHTML = "";
+  const v = { ssid: $("ssid").value, wpass: $("wpass").value, host: $("host").value.trim().replace(/^[a-z]+:\/\//i, "").replace(/[\/:].*$/, ""),
+    rkey: $("rkey").value.trim(), pkey: $("pkey").value.trim(), room: $("room").value.trim() };
+  if (!/^[A-Za-z0-9]{8,64}$/.test(v.room)) { log("The room needs 8 to 64 letters or numbers (no spaces or symbols).", "bad"); return; }
+  if (html && (!v.host || !v.pkey)) { log("Fill in the Render host and the page key to patch the page.", "bad"); return; }
+  if (ino) {
+    try { dl(patchIno(ino, v), inoName.replace(/\.(ino|cpp|txt)$/i, "") + "-patched.ino"); log("Sketch patched. Install the WebSockets library, then upload it. In the Serial Monitor try NET:SHOW.", "ok"); }
+    catch (e) { log("Sketch: " + e.message, "bad"); }
+  }
+  if (html) {
+    try { dl(patchHtml(html, v), htmlName.replace(/\.html?$/i, "") + "-internet.html", "text/html"); log("Page patched. In ⚙ → Movement choose Connection = Internet (Render).", "ok"); }
+    catch (e) { log("Page: " + e.message, "bad"); }
+  }
+});
+</script>
+</body>
+</html>

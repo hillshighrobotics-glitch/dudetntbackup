@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparky wheel patcher</title>
+<style>
+  :root { --bg:#2b1e18; --cream:#fff1e6; --peach:#ffcba4; --apricot:#ff9f6b; --cocoa:#5a3a2a; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--cream);
+    font-family: "Nunito","Segoe UI",system-ui,sans-serif; padding:16px; }
+  .card { background:var(--cream); color:var(--cocoa); width:min(100%,520px); border-radius:22px; padding:22px; }
+  h1 { margin:0 0 6px; font-size:22px; }
+  p { margin:6px 0; font-size:14px; line-height:1.45; }
+  label.opt { display:flex; align-items:center; gap:10px; margin:8px 0; font-size:14px; }
+  input[type=checkbox] { width:18px; height:18px; accent-color:var(--apricot); }
+  .drop { border:2px dashed var(--apricot); border-radius:16px; padding:22px; text-align:center; margin:14px 0; cursor:pointer; background:#fff8f2; }
+  .drop.over { background:#ffe2cc; }
+  button { border:none; background:var(--apricot); color:#fff; font-weight:800; padding:11px 18px; border-radius:14px; font-size:15px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  #log { margin-top:12px; font-size:13px; line-height:1.5; }
+  #log div { padding:6px 10px; border-radius:10px; margin:4px 0; background:#ffeee2; }
+  #log .ok { background:#e6f6e3; } #log .bad { background:#ffe0dc; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Sparky wheel patcher</h1>
+  <p>Pick your <b>robot-face.html</b>. This adds page-side wheel correction to every move command and gives you the fixed file to download. Nothing is uploaded anywhere.</p>
+  <label class="opt"><input type="checkbox" id="invL" checked> Invert left wheel (your left motor runs backwards)</label>
+  <label class="opt"><input type="checkbox" id="invR"> Invert right wheel</label>
+  <label class="opt"><input type="checkbox" id="swap"> Swap left and right wheels</label>
+  <p style="font-size:12.5px">Use this <b>instead of</b> the Flip buttons. Make sure the ESP32 says <code>FLIP L0 R0 T0</code>.</p>
+  <div class="drop" id="drop">Tap to choose your HTML file, or drop it here</div>
+  <input type="file" id="file" accept=".html,text/html" style="display:none">
+  <button id="go" disabled>Patch and download</button>
+  <div id="log"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let src = "", name = "robot-face.html";
+
+const ANCHOR_SCHEMA = '{ k: "driveSpeed", label: "Manual drive speed", type: "range", min: 100, max: 255, step: 5, def: 200 },';
+const ANCHOR_SEND = "async function sendCommand(cmd) {";
+
+const FUNC = [
+"function correctWheels(cmd) {",
+"  if (!(S.invL || S.invR || S.swapLR)) return cmd;",
+"  const f = cmd.split(\":\");",
+"  let l, r, ms, rest;",
+"  if (f[0] === \"MOVE\") {",
+"    const sp = Number(f[2]) || 0, d = f[1];",
+"    [l, r] = d === \"F\" ? [sp, sp] : d === \"B\" ? [-sp, -sp] : d === \"L\" ? [-sp, sp] : d === \"R\" ? [sp, -sp] : [0, 0];",
+"    ms = f[3]; rest = f.slice(4);",
+"  } else if (f[0] === \"DRV\") {",
+"    l = Number(f[1]) || 0; r = Number(f[2]) || 0; ms = f[3]; rest = f.slice(4);",
+"  } else return cmd;",
+"  if (S.swapLR) [l, r] = [r, l];",
+"  if (S.invL) l = -l;",
+"  if (S.invR) r = -r;",
+"  return [\"DRV\", l, r, ms, ...rest].join(\":\");",
+"}",
+""
+].join("\n");
+
+function log(text, kind) {
+  const d = document.createElement("div");
+  if (kind) d.className = kind;
+  d.textContent = text;
+  $("log").appendChild(d);
+}
+function count(hay, needle) { return hay.split(needle).length - 1; }
+
+function setFile(f) {
+  if (!f) return;
+  name = f.name;
+  f.text().then((t) => {
+    src = t;
+    $("drop").textContent = "Loaded: " + f.name + " (" + Math.round(t.length / 1024) + " KB)";
+    $("go").disabled = false;
+    $("log").innerHTML = "";
+  });
+}
+
+$("drop").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", (e) => setFile(e.target.files[0]));
+$("drop").addEventListener("dragover", (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+$("drop").addEventListener("dragleave", () => $("drop").classList.remove("over"));
+$("drop").addEventListener("drop", (e) => { e.preventDefault(); $("drop").classList.remove("over"); setFile(e.dataTransfer.files[0]); });
+
+$("go").addEventListener("click", () => {
+  $("log").innerHTML = "";
+  let out = src;
+
+  if (out.includes("function correctWheels(")) {
+    log("This file is already patched. Nothing to do.", "bad");
+    return;
+  }
+  if (count(out, ANCHOR_SCHEMA) !== 1) {
+    log("Couldn't find the 'Manual drive speed' setting line exactly once. Is this the right file?", "bad");
+    return;
+  }
+  if (count(out, ANCHOR_SEND) !== 1) {
+    log("Couldn't find 'async function sendCommand(cmd) {' exactly once. Is this the right file?", "bad");
+    return;
+  }
+
+  const il = $("invL").checked, ir = $("invR").checked, sw = $("swap").checked;
+  const settings = [
+    '{ k: "invL", label: "Invert left wheel (page)", help: "fixes a reversed left motor without touching the ESP32. Do not also use the Flip buttons.", type: "toggle", def: ' + il + ' },',
+    '{ k: "invR", label: "Invert right wheel (page)", type: "toggle", def: ' + ir + ' },',
+    '{ k: "swapLR", label: "Swap left and right wheels (page)", type: "toggle", def: ' + sw + ' },'
+  ].join("\n    ");
+
+  out = out.replace(ANCHOR_SCHEMA, () => ANCHOR_SCHEMA + "\n    " + settings);
+  log("Added the three wheel settings.", "ok");
+
+  out = out.replace(ANCHOR_SEND, () => FUNC + ANCHOR_SEND + "\n    cmd = correctWheels(cmd);");
+  log("Added the correction to every move command.", "ok");
+
+  const a = document.createElement("a");
+  const base = name.replace(/\.html?$/i, "");
+  a.href = URL.createObjectURL(new Blob([out], { type: "text/html" }));
+  a.download = base + "-patched.html";
+  document.body.appendChild(a); a.click(); a.remove();
+  log("Downloaded " + base + "-patched.html. Open that one instead of the old file.", "ok");
+});
+</script>
+</body>
+</html>

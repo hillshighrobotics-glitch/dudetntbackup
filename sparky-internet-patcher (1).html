@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparky internet patcher</title>
+<style>
+  :root { --bg:#2b1e18; --cream:#fff1e6; --peach:#ffcba4; --apricot:#ff9f6b; --cocoa:#5a3a2a; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--cream); display:grid; place-items:start center;
+    font-family:"Nunito","Segoe UI",system-ui,sans-serif; padding:16px; }
+  .card { background:var(--cream); color:var(--cocoa); width:min(100%,560px); border-radius:22px; padding:22px; }
+  h1 { margin:0 0 4px; font-size:22px; } h2 { margin:18px 0 6px; font-size:15px; }
+  p, li { font-size:13.5px; line-height:1.45; } p { margin:6px 0; } ul { margin:6px 0; padding-left:20px; }
+  .row { display:flex; gap:8px; margin:6px 0; align-items:center; }
+  .row label { flex:0 0 150px; font-size:13px; }
+  input[type=text], input[type=password] { flex:1; min-width:0; padding:9px 12px; border-radius:12px; border:2px solid var(--peach);
+    font-size:14px; font-family:inherit; background:#fff; color:var(--cocoa); }
+  input:focus { outline:none; border-color:var(--apricot); }
+  button { border:none; background:var(--apricot); color:#fff; font-weight:800; padding:10px 16px; border-radius:14px; font-size:14px; cursor:pointer; }
+  button.soft { background:var(--peach); color:var(--cocoa); }
+  button:disabled { opacity:.5; cursor:default; }
+  .drop { border:2px dashed var(--apricot); border-radius:14px; padding:14px; text-align:center; margin:8px 0; cursor:pointer; background:#fff8f2; font-size:13.5px; }
+  #log div { padding:6px 10px; border-radius:10px; margin:4px 0; background:#ffeee2; font-size:13px; }
+  #log .ok { background:#e6f6e3; } #log .bad { background:#ffe0dc; }
+  .note { background:#fff3c4; color:#6b4e00; border-radius:12px; padding:10px 12px; font-size:13px; margin:10px 0; }
+  code { background:rgba(0,0,0,.06); padding:1px 5px; border-radius:5px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Sparky internet patcher</h1>
+  <p>Adds control over the internet (Wi-Fi + MQTT) to your ESP32 sketch and your robot page. USB and Bluetooth keep working. Nothing is uploaded anywhere.</p>
+
+  <h2>1. Free broker (do this first)</h2>
+  <ul>
+    <li>Make a free cluster on <b>HiveMQ Cloud</b> (or EMQX). Copy its host name.</li>
+    <li>Create <b>two</b> users: one for the robot, one for the page.</li>
+  </ul>
+
+  <h2>2. Fill in</h2>
+  <p style="font-size:12.5px">For the sketch, everything except the room is optional. You can set or change the rest later in the Serial Monitor (see the note at the bottom). The page needs the host and the page user and password.</p>
+  <div class="row"><label>Wi-Fi name</label><input type="text" id="ssid" autocomplete="off"></div>
+  <div class="row"><label>Wi-Fi password</label><input type="password" id="wpass" autocomplete="off"></div>
+  <div class="row"><label>Broker host</label><input type="text" id="host" placeholder="abc123.s1.eu.hivemq.cloud" autocomplete="off"></div>
+  <div class="row"><label>Robot user</label><input type="text" id="ruser" autocomplete="off"></div>
+  <div class="row"><label>Robot password</label><input type="password" id="rpass" autocomplete="off"></div>
+  <div class="row"><label>Page user</label><input type="text" id="puser" autocomplete="off"></div>
+  <div class="row"><label>Page password</label><input type="password" id="ppass" autocomplete="off"></div>
+  <div class="row"><label>Secret room</label><input type="text" id="room"><button class="soft" id="gen" type="button">New</button></div>
+  <p style="font-size:12px">Port 8883 is used by the robot and wss port 8884 by the page (HiveMQ Cloud defaults).</p>
+
+  <h2>3. Pick your files (either or both)</h2>
+  <div class="drop" id="dropI">ESP32 sketch (.ino): tap to choose</div>
+  <input type="file" id="fileI" accept=".ino,.cpp,.txt" style="display:none">
+  <div class="drop" id="dropH">Robot page (.html): tap to choose</div>
+  <input type="file" id="fileH" accept=".html" style="display:none">
+  <button id="go" disabled>Patch and download</button>
+  <div id="log"></div>
+
+  <div class="note">
+    In the Arduino IDE, install the library <b>PubSubClient</b> (Nick O'Leary) first. The patched sketch has your Wi-Fi and broker passwords inside it, so don't share it. The robot stops by itself if Wi-Fi or the broker drops, or if the page stops sending its keep-alive for 1.5 seconds. Arduino wants the file name to match its folder, so rename the download back to your sketch name.<br><br><b>Change values from the Serial Monitor</b> (115200 baud, line ending = Newline): <code>SET:SSID:name</code>, <code>SET:WPASS:password</code>, <code>SET:HOST:broker</code>, <code>SET:PORT:8883</code>, <code>SET:RUSER:user</code>, <code>SET:RPASS:password</code>, <code>SET:ROOM:secret</code>. Then send <code>NET:APPLY</code> to use them. <code>NET:SHOW</code> lists them (passwords hidden) and <code>NET:RESET</code> goes back to the built-in values. They are saved on the ESP32 and work over USB only, never over the internet. If you change the room, change it on the page too.
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let ino = "", inoName = "sparky.ino", html = "", htmlName = "robot-face.html";
+
+// ---------- helpers ----------
+const cs = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+const count = (h, n) => h.split(n).length - 1;
+function log(t, k) { const d = document.createElement("div"); if (k) d.className = k; d.textContent = t; $("log").appendChild(d); }
+function dl(text, name, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: type || "text/plain" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+function fill(tpl, map) { return tpl.replace(/@@(\w+)@@/g, (_, k) => map[k]); }
+function newRoom() {
+  const c = "abcdefghjkmnpqrstuvwxyz23456789", a = new Uint32Array(16); crypto.getRandomValues(a);
+  return Array.from(a, (n) => c[n % c.length]).join("");
+}
+$("room").value = newRoom();
+$("gen").addEventListener("click", () => { $("room").value = newRoom(); });
+
+function pick(drop, input, onText) {
+  drop.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    const f = input.files[0]; if (!f) return;
+    f.text().then((t) => { onText(f.name, t); drop.textContent = "Loaded: " + f.name; $("go").disabled = false; });
+  });
+}
+pick($("dropI"), $("fileI"), (n, t) => { inoName = n; ino = t; });
+pick($("dropH"), $("fileH"), (n, t) => { htmlName = n; html = t; });
+
+// ---------- ESP32 pieces ----------
+const INO_TOP = String.raw`#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+
+// ---- internet control (added by patcher) ----
+#define WIFI_SSID  "@@SSID@@"
+#define WIFI_PASS  "@@WPASS@@"
+#define MQTT_HOST  "@@HOST@@"
+#define MQTT_PORT  8883
+#define MQTT_USER  "@@RUSER@@"
+#define MQTT_PASS  "@@RPASS@@"
+#define NET_ROOM   "@@ROOM@@"
+#define NET_TIMEOUT_MS 1500
+void mqttPublishEvt(const char* message);
+bool cmdFromNet = false;
+bool netCommand(const String& cmd);`;
+
+const INO_NET = String.raw`// ============================================================
+// INTERNET CONTROL (Wi-Fi + MQTT), added by patcher
+// Settings are saved on the ESP32. Change them in the Serial Monitor
+// (115200 baud, line ending = Newline):
+//   SET:SSID:<wifi name>      SET:WPASS:<wifi password>
+//   SET:HOST:<broker host>    SET:PORT:8883
+//   SET:RUSER:<robot user>    SET:RPASS:<robot password>
+//   SET:ROOM:<secret room>    (8+ letters or numbers)
+//   NET:SHOW   NET:APPLY (use the new values)   NET:RESET (back to the built-in ones)
+// These commands only work over USB, never over the internet.
+// Topics: sparky/<room>/cmd (in), /evt (out), /status (online/offline)
+// ============================================================
+WiFiClientSecure netClient;
+PubSubClient mqtt(netClient);
+String netSsid, netWpass, netHost, netRuser, netRpass, netRoom;
+int netPort = 8883;
+unsigned long netLastCmd = 0, netNextWifi = 0, netNextMqtt = 0;
+bool netDrive = false, netWifiWas = false;
+String mqttTopicCmd, mqttTopicEvt, mqttTopicStatus;
+
+bool netRoomOk(const String& r) {
+  if (r.length() < 8) return false;
+  for (unsigned int i = 0; i < r.length(); i++) if (!isalnum((unsigned char)r[i])) return false;
+  return true;
+}
+
+void netLoadSaved() {
+  netSsid  = prefs.getString("ssid",  WIFI_SSID);
+  netWpass = prefs.getString("wpass", WIFI_PASS);
+  netHost  = prefs.getString("host",  MQTT_HOST);
+  netPort  = prefs.getInt("port", MQTT_PORT);
+  netRuser = prefs.getString("ruser", MQTT_USER);
+  netRpass = prefs.getString("rpass", MQTT_PASS);
+  netRoom  = prefs.getString("room",  NET_ROOM);
+}
+
+void mqttPublishEvt(const char* message) {
+  if (mqtt.connected()) mqtt.publish(mqttTopicEvt.c_str(), message);
+}
+
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String cmd;
+  for (unsigned int i = 0; i < length && i < 80; i++) cmd += (char)payload[i];
+  cmdFromNet = true;
+  processCommand(cmd);
+  cmdFromNet = false;
+  netLastCmd = millis();
+  netDrive = !stopArmed;   // a drive with no time limit must be kept alive by the page
+}
+
+// (re)start Wi-Fi and the broker connection with the current values
+void netApply() {
+  if (netDrive) { stopRobot(); netDrive = false; }
+  if (mqtt.connected()) { mqtt.publish(mqttTopicStatus.c_str(), "offline", true); mqtt.disconnect(); }
+  mqttTopicCmd    = "sparky/" + netRoom + "/cmd";
+  mqttTopicEvt    = "sparky/" + netRoom + "/evt";
+  mqttTopicStatus = "sparky/" + netRoom + "/status";
+  mqtt.setServer(netHost.c_str(), netPort);
+  WiFi.disconnect();
+  if (netSsid.length()) WiFi.begin(netSsid.c_str(), netWpass.c_str());
+  WiFi.setAutoReconnect(true);
+  netWifiWas = false;
+  netNextWifi = millis() + 15000;
+  netNextMqtt = 0;
+}
+
+void netShow() {
+  Serial.println("---- internet settings ----");
+  Serial.printf("SSID  : %s\n", netSsid.c_str());
+  Serial.printf("WPASS : %s\n", netWpass.length() ? "****" : "(empty)");
+  Serial.printf("HOST  : %s\n", netHost.c_str());
+  Serial.printf("PORT  : %d\n", netPort);
+  Serial.printf("RUSER : %s\n", netRuser.c_str());
+  Serial.printf("RPASS : %s\n", netRpass.length() ? "****" : "(empty)");
+  Serial.printf("ROOM  : %s\n", netRoom.c_str());
+  Serial.printf("WIFI  : %s   MQTT: %s\n", WiFi.status() == WL_CONNECTED ? "connected" : "not connected", mqtt.connected() ? "connected" : "not connected");
+  Serial.println("---------------------------");
+}
+
+// SET:<KEY>:<value> and NET:<SHOW|APPLY|RESET>. Returns true if the line was one of these.
+bool netCommand(const String& cmd) {
+  String head = cmd.substring(0, 4);
+  head.toUpperCase();
+  if (head == "SET:") {
+    if (cmdFromNet) return true;                 // never from the internet
+    int i = cmd.indexOf(':', 4);
+    if (i < 0) { Serial.println("USE: SET:SSID|WPASS|HOST|PORT|RUSER|RPASS|ROOM:value"); return true; }
+    String key = cmd.substring(4, i);
+    key.toUpperCase();
+    String val = cmd.substring(i + 1);
+    if (key == "SSID")       { netSsid = val;  prefs.putString("ssid", val); }
+    else if (key == "WPASS") { netWpass = val; prefs.putString("wpass", val); }
+    else if (key == "HOST")  { netHost = val;  prefs.putString("host", val); }
+    else if (key == "PORT")  { netPort = val.toInt(); prefs.putInt("port", netPort); }
+    else if (key == "RUSER") { netRuser = val; prefs.putString("ruser", val); }
+    else if (key == "RPASS") { netRpass = val; prefs.putString("rpass", val); }
+    else if (key == "ROOM") {
+      if (!netRoomOk(val)) { Serial.println("ROOM must be 8+ letters or numbers, nothing else"); return true; }
+      netRoom = val; prefs.putString("room", val);
+    }
+    else { Serial.println("UNKNOWN KEY: " + key); return true; }
+    Serial.println("SAVED " + key + ". Send NET:APPLY when you are done changing things.");
+    return true;
+  }
+  if (head == "NET:") {
+    if (cmdFromNet) return true;
+    String a = cmd.substring(4);
+    a.toUpperCase();
+    if (a == "SHOW") netShow();
+    else if (a == "APPLY") { netApply(); Serial.println("APPLYING..."); }
+    else if (a == "RESET") {
+      const char* keys[] = {"ssid", "wpass", "host", "port", "ruser", "rpass", "room"};
+      for (const char* k : keys) prefs.remove(k);
+      netLoadSaved();
+      Serial.println("BACK TO THE BUILT-IN VALUES. Send NET:APPLY to use them.");
+    }
+    else Serial.println("USE: NET:SHOW | NET:APPLY | NET:RESET");
+    return true;
+  }
+  return false;
+}
+
+void netSetup() {
+  netLoadSaved();
+  WiFi.mode(WIFI_STA);
+  netClient.setInsecure();            // encrypted, but the broker's certificate is not checked
+  mqtt.setCallback(mqttCallback);
+  mqtt.setSocketTimeout(4);
+  netApply();
+  Serial.println(netSsid.length() ? "WIFI STARTING (NET:SHOW to see settings)" : "NO WIFI NAME SET. Use SET:SSID:<name> then NET:APPLY");
+}
+
+void netLoop() {
+  if (!netSsid.length()) return;
+  unsigned long now = millis();
+  if (WiFi.status() != WL_CONNECTED) {
+    if (netDrive) { stopRobot(); netDrive = false; }
+    netWifiWas = false;
+    if ((long)(now - netNextWifi) >= 0) { netNextWifi = now + 15000; WiFi.reconnect(); }
+    return;
+  }
+  if (!netWifiWas) { netWifiWas = true; Serial.print("WIFI OK ip="); Serial.println(WiFi.localIP()); }
+  if (!netHost.length()) return;
+  if (!mqtt.connected()) {
+    if (netDrive) { stopRobot(); netDrive = false; }
+    if ((long)(now - netNextMqtt) >= 0) {
+      netNextMqtt = now + 4000;
+      String id = String("sparky-") + String((uint32_t)ESP.getEfuseMac(), HEX);
+      if (mqtt.connect(id.c_str(), netRuser.c_str(), netRpass.c_str(), mqttTopicStatus.c_str(), 0, true, "offline")) {
+        mqtt.subscribe(mqttTopicCmd.c_str());
+        mqtt.publish(mqttTopicStatus.c_str(), "online", true);
+        Serial.println("MQTT CONNECTED");
+      } else {
+        Serial.printf("MQTT FAILED rc=%d\n", mqtt.state());
+      }
+    }
+    return;
+  }
+  mqtt.loop();
+  if (netDrive && (long)(now - netLastCmd) > NET_TIMEOUT_MS) { stopRobot(); netDrive = false; }
+}
+
+void setup() {`;
+
+function patchIno(src, v) {
+  const A = [
+    "#include <Preferences.h>", "Serial.println(message);", "void setup() {",
+    "updateAutoStop();", 'Serial.println("ROBOT READY");', "if (cmd.length() == 0) return;"
+  ];
+  if (src.includes("netSetup(")) throw new Error("The sketch is already patched.");
+  for (const a of A) if (count(src, a) !== 1) throw new Error("Couldn't find this exactly once in the sketch: " + a);
+  const m = { SSID: cs(v.ssid), WPASS: cs(v.wpass), HOST: cs(v.host), RUSER: cs(v.ruser), RPASS: cs(v.rpass), ROOM: cs(v.room) };
+  let o = src;
+  o = o.replace("#include <Preferences.h>", () => fill(INO_TOP, m));
+  o = o.replace("Serial.println(message);", () => "Serial.println(message);\n  mqttPublishEvt(message);");
+  o = o.replace("void setup() {", () => INO_NET);
+  o = o.replace("if (cmd.length() == 0) return;", () => "if (cmd.length() == 0) return;\n  if (netCommand(cmd)) return;");
+  o = o.replace("updateAutoStop();", () => "updateAutoStop();\n  netLoop();");
+  o = o.replace('Serial.println("ROBOT READY");', () => 'netSetup();\n  Serial.println("ROBOT READY");');
+  return o;
+}
+
+// ---------- page pieces ----------
+const HTML_MODULE = String.raw`// ---- internet control over MQTT (added by patcher) ----
+const MQ = { c: null, ok: false, hb: null, sig: "" };
+const mqTopic = (s) => "sparky/" + String(S.mqttRoom || "").trim() + "/" + s;
+async function mqConnect() {
+  const url = String(S.mqttUrl || "").trim();
+  if (MQ.c || !url || !String(S.mqttRoom || "").trim()) return;
+  MQ.sig = [S.mqttUrl, S.mqttUser, S.mqttPass, S.mqttRoom].join("|");
+  try { if (!window.mqtt) await loadScript("https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"); }
+  catch (e) { updateLink("Internet: MQTT library failed to load"); return; }
+  const c = window.mqtt.connect(url, { username: String(S.mqttUser || ""), password: String(S.mqttPass || "").trim(),
+    clientId: "page-" + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000, connectTimeout: 8000 });
+  MQ.c = c;
+  c.on("connect", () => { MQ.ok = true; c.subscribe(mqTopic("evt")); c.subscribe(mqTopic("status")); updateLink(); });
+  c.on("close", () => { MQ.ok = false; updateLink(); });
+  c.on("error", (e) => { updateLink("Internet failed: " + (e.message || e)); });
+  c.on("message", (t, m) => {
+    const s = String(m).trim();
+    if (t.endsWith("/status")) { updateLink(s === "online" ? "Robot online (internet)" : "Robot offline"); return; }
+    s.split("\n").forEach((l) => { if (l.trim()) handleDeviceLine(l.trim()); });
+  });
+}
+function mqDisconnect() {
+  clearInterval(MQ.hb); MQ.hb = null;
+  const c = MQ.c; MQ.c = null; MQ.ok = false;
+  try { if (c) { c.publish(mqTopic("cmd"), "MOVE:S:0:0:0"); c.end(true); } } catch (e) {}
+  updateLink();
+}
+function mqttSend(cmd) {
+  if (!MQ.ok) { updateLink("Internet not connected"); return false; }
+  MQ.c.publish(mqTopic("cmd"), cmd);
+  const f = cmd.split(":");
+  const cont = Number(f[3]) === 0 && ((f[0] === "MOVE" && f[1] !== "S") || (f[0] === "DRV" && (Number(f[1]) || Number(f[2]))));
+  clearInterval(MQ.hb); MQ.hb = null;
+  if (cont) MQ.hb = setInterval(() => { if (MQ.ok) MQ.c.publish(mqTopic("cmd"), cmd); }, 400);   // keep-alive: the robot stops if these stop
+  return true;
+}
+setInterval(() => {
+  if (S.conn === "mqtt") {
+    if (MQ.c && MQ.sig !== [S.mqttUrl, S.mqttUser, S.mqttPass, S.mqttRoom].join("|")) mqDisconnect();
+    else if (!MQ.c) mqConnect();
+  } else if (MQ.c) mqDisconnect();
+}, 1000);
+`;
+
+const HTML_FIELDS = String.raw`{ k: "ip", label: "ESP32 Wi-Fi address", help: "sends GET /cmd?c=MOVE:F:200:1500", type: "text", def: "192.168.4.1", mono: true },
+    { k: "mqttUrl", label: "Internet broker URL", help: "wss://host:8884/mqtt (HiveMQ Cloud). Pick Connection = Internet (MQTT) to use it.", type: "text", def: @@URL@@, mono: true },
+    { k: "mqttUser", label: "Internet username", type: "text", def: @@USER@@, mono: true },
+    { k: "mqttPass", label: "Internet password", type: "keys", def: @@PASS@@ },
+    { k: "mqttRoom", label: "Internet room (secret)", help: "must match the ESP32", type: "text", def: @@ROOM@@, mono: true },`;
+
+function patchHtml(src, v) {
+  const A = [
+    '["wifi", "Wi-Fi"]] },',
+    '{ k: "ip", label: "ESP32 Wi-Fi address", help: "sends GET /cmd?c=MOVE:F:200:1500", type: "text", def: "192.168.4.1", mono: true },',
+    '} else { dot.classList.add("ok"); $("linkText").textContent = text || "Wi-Fi " + S.ip; }',
+    "async function sendCommand(cmd) {",
+    'console.log("[demo]", cmd);'
+  ];
+  if (src.includes("function mqttSend(")) throw new Error("The page is already patched.");
+  for (const a of A) if (count(src, a) !== 1) throw new Error("Couldn't find this exactly once in the page: " + a);
+  const m = { URL: JSON.stringify("wss://" + v.host + ":8884/mqtt"), USER: JSON.stringify(v.puser), PASS: JSON.stringify(v.ppass), ROOM: JSON.stringify(v.room) };
+  let o = src;
+  o = o.replace(A[0], () => '["wifi", "Wi-Fi"], ["mqtt", "Internet (MQTT)"]] },');
+  o = o.replace(A[1], () => fill(HTML_FIELDS, m));
+  o = o.replace(A[2], () => '} else if (S.conn === "mqtt") { dot.classList.add(MQ.ok ? "ok" : "warn"); $("linkText").textContent = text || (MQ.ok ? "Internet connected" : "Internet connecting…"); } else { dot.classList.add("ok"); $("linkText").textContent = text || "Wi-Fi " + S.ip; }');
+  o = o.replace(A[3], () => HTML_MODULE + A[3]);
+  o = o.replace(A[4], () => 'if (S.conn === "mqtt") return mqttSend(cmd);\n    ' + A[4]);
+  return o;
+}
+
+// ---------- go ----------
+$("go").addEventListener("click", () => {
+  $("log").innerHTML = "";
+  const v = { ssid: $("ssid").value, wpass: $("wpass").value, host: $("host").value.trim().replace(/^[a-z]+:\/\//i, "").replace(/[\/:].*$/, ""),
+    ruser: $("ruser").value, rpass: $("rpass").value, puser: $("puser").value, ppass: $("ppass").value, room: $("room").value.trim() };
+  if (!/^[A-Za-z0-9]{8,}$/.test(v.room)) { log("The room needs at least 8 letters or numbers (no spaces or symbols).", "bad"); return; }
+  if (html && (!v.host || !v.puser || !v.ppass)) { log("Fill in the broker host and the page user and password to patch the page.", "bad"); return; }
+  if (ino) {
+    try { dl(patchIno(ino, v), inoName.replace(/\.(ino|cpp|txt)$/i, "") + "-patched.ino"); log("Sketch patched. Install the PubSubClient library, then upload it. In the Serial Monitor try NET:SHOW.", "ok"); }
+    catch (e) { log("Sketch: " + e.message, "bad"); }
+  }
+  if (html) {
+    try { dl(patchHtml(html, v), htmlName.replace(/\.html?$/i, "") + "-internet.html", "text/html"); log("Page patched. In ⚙ → Movement choose Connection = Internet (MQTT).", "ok"); }
+    catch (e) { log("Page: " + e.message, "bad"); }
+  }
+});
+</script>
+</body>
+</html>
